@@ -1,0 +1,7 @@
+services:
+  app:
+    image: localhost:8081/docker/mokarski/pipeline-lab:latest
+    container_name: demo-app
+    ports:
+      - "8080:8000"
+    restart: unless-stopped
