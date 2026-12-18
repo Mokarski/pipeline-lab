@@ -72,3 +72,4 @@ lesson 1 и lesson 2 выполнены полностью - 10
 из каждого задания (см. раздел «В отчёт» в каждом README).
 lesson2: cache demo
 lesson2: cache demo
+lesson2: cache demo
