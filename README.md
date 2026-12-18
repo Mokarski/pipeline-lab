@@ -73,3 +73,4 @@ lesson 1 и lesson 2 выполнены полностью - 10
 lesson2: cache demo
 lesson2: cache demo
 lesson2: cache demo
+lesson2: cache demo
