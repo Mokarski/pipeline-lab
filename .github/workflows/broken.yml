@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r app/requirements-dev.txt
-        - run: ruff check app
+      - run: ruff check app
       - run: pytest app/tests -v
 
   docker:
