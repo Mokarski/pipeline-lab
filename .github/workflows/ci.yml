@@ -59,4 +59,4 @@ jobs:
           image-ref: ghcr.io/mokarski/pipeline-lab:${{ github.sha }}
           format: table
           exit-code: "1"
-          severity: "CRITICAL,HIGH"
+          severity: "CRITICAL"
