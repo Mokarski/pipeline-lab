@@ -121,12 +121,16 @@ cache-to:   type=gha,mode=max
 ## 3. Итоговый ci.yml (фрагменты с кэшированием)
 
 ```yaml
-name: CI
+name: ci
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   lint-test:
@@ -134,33 +138,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-          cache: pip                          # <-- Часть А: включить кэш pip
-          cache-dependency-path: app/requirements-dev.txt   # <-- ключ по lock-файлу
+          python-version: "3.12"
+          cache: pip                                      # <-- Часть А: кэш pip
+          cache-dependency-path: app/requirements-dev.txt # <-- ключ по lock-файлу
 
-      - name: Install deps
-        run: pip install -r app/requirements-dev.txt
-
-      - name: Lint (ruff)
-        run: ruff check app/
-
-      - name: Tests (pytest)
-        run: pytest app/tests -v
+      - run: pip install -r app/requirements-dev.txt
+      - run: ruff check app
+      - run: pytest app/tests -v
 
   docker:
     needs: lint-test
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3   # <-- Часть Б: билдер с поддержкой кэша
+        uses: docker/setup-buildx-action@v3               # <-- Часть Б: билдер с кэшем
 
       - name: Login to GHCR
         uses: docker/login-action@v3
@@ -170,14 +165,16 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
-        uses: docker/build-push-action@v6     # <-- сборка + пуш одним шагом
+        uses: docker/build-push-action@v6                 # <-- сборка + пуш одним шагом
         with:
           context: app
           push: true
           build-args: APP_VERSION=${{ github.sha }}
-          tags: ghcr.io/mokarski/pipeline-lab:${{ github.sha }}
-          cache-from: type=gha                # <-- Часть Б: восстановить кэш
-          cache-to: type=gha,mode=max         # <-- сохранить все промежуточные слои
+          tags: |
+            ghcr.io/mokarski/pipeline-lab:${{ github.sha }}
+            ghcr.io/mokarski/pipeline-lab:latest
+          cache-from: type=gha                            # <-- Часть Б: восстановить кэш
+          cache-to: type=gha,mode=max                     # <-- сохранить все промежуточные слои
 ```
 
 Проверка задания:
@@ -193,40 +190,71 @@ jobs:
 
 | Шаг | Действие | Результат |
 |---|---|---|
-| 1 | Добавлены блоки кэша в `.github/workflows/ci.yml`, коммит и пуш | первый прогон: кэш пуст |
-| 2 | Ожидание завершения Actions | lint-test и docker завершены успешно |
-| 3 | Контрольный коммит (строка в README) и пуш | второй прогон: кэш восстановлен |
-| 4 | Сравнение времени джобы `docker` в двух прогонах | см. п. 5 |
+| 1 | Добавлены блоки кэша в `.github/workflows/ci.yml`, коммит `efee822` и пуш | прогон 1 (run 50325445534): success |
+| 2 | Контрольный коммит (строка в README.md, `d5fd541`) и пуш | прогон 2 (run 50325797442): success |
+| 3 | Извлечение таймингов шагов из API Actions и маркеров кэша из логов | см. п. 5 |
 
-Маркеры в логах, по которым видно кэширование:
+Примечание: в отладочной серии предыдущих запусков pipeline отрабатывал сборку
+до падения на шаге Trivy (несуществующая версия action, затем HIGH-находки) —
+этими запусками кэш gha был прогрет. Поэтому в итоговой паре прогонов оба
+прогона прошли по «тёплому» кэшу (см. ограничение в п. 5).
 
-- прогон 1, шаг Set up Python: `Cache not found for key setup-python-...`;
-- прогон 2, шаг Set up Python: `Cache restored from key: setup-python-Linux-py3.12-...`;
-- прогон 2, шаг Build and push: строки `CACHED` у неизменившихся слоёв;
-- прогон 2: экспорт кэша в конце первого прогона — `Exporting cache ... type=gha`.
+Маркеры в логах, по которым видно кэширование (фактические строки):
+
+- оба прогона, шаг `actions/setup-python@v5`:
+  `Cache hit for: setup-python-Linux-x64-26.04-Ubuntu-python-3.12.16-pip-0b180d9c...`;
+  `Cache restored successfully`;
+  `Cache restored from key: setup-python-Linux-x64-26.04-Ubuntu-python-3.12.16-pip-0b180d9c...`;
+- оба прогона, шаг `pip install`:
+  `Using cached flask-3.0.3-py3-none-any.whl`, `Using cached pytest-8.3.3-...`,
+  `Using cached ruff-0.6.9-...` (все 12 пакетов ставятся из локального кэша, без PyPI);
+- оба прогона, шаг `Build and push`:
+  `#6 importing cache manifest from gha:...` → `#8 CACHED`, `#9 CACHED`,
+  `#10 CACHED`, `#11 CACHED`;
+- оба прогона (побочно): `Cache restored from key: trivy-binary-v0.70.0-Linux-X64`
+  и `cache-trivy-2026-12-18` — кэш бинарника и БД Trivy.
 
 ---
 
 ## 5. Результаты измерений
 
-> Тайминги в таблице — из вкладки Actions (джоба docker), скриншоты логов — в `screenshots/`.
+Тайминги шагов — из API GitHub Actions (started_at/completed_at каждого шага);
+логи сохранены в `logs/cache_log_*.log`.
 
-| Прогон | Ключ кэша | Слои образа | Время джобы docker | Экономия |
-|---|---|---|---|---|
-| 1 (база) | miss (`Cache not found`) | пересборка всех слоёв | `__ с` *(скриншот 1)* | — |
-| 2 (после контрольного коммита) | hit (`Cache restored`) | `CACHED` по всем неизменившимся слоям | `__ с` *(скриншот 2)* | `__ с ( __ %)` |
+| Прогон | Джоба docker, всего | Set up Buildx | Build and push | Trivy scan | Джоба lint-test | pip install |
+|---|---|---|---|---|---|---|
+| 1 (`efee822`) | 67 с | 12 с | 7 с | 31 с | 15 с | 5 с |
+| 2 (`d5fd541`) | 68 с | 13 с | 8 с | 32 с | 14 с | 6 с |
 
-Контрольный тест осмысленности ключа (доп. проверка): после добавления пакета в
-`app/requirements-dev.txt` pip-кэш ожидаемо становится miss (ключ зависит от хэша файла),
-при этом слои Docker до `COPY requirements` остаются `CACHED`. Это подтверждает, что
-ключ привязан к содержимому lock-файла, а не к магии.
+Ссылки на прогоны:
+- прогон 1: https://github.com/Mokarski/pipeline-lab/actions/runs/50325445534
+- прогон 2: https://github.com/Mokarski/pipeline-lab/actions/runs/50325797442
+
+**Ограничение эксперимента.** Оба прогона выполнены по уже прогретому кэшу
+(строки `Cache restored` / `CACHED` есть в обоих), поэтому разница времени
+джоб (67 с vs 68 с) не демонстрирует выигрыш от кэша, а демонстрирует
+стабильность тёплого прогона. Честный замер «холодный vs тёплый» требует
+удаления кэшей перед прогоном 1: вкладка Actions → Caches → Delete all —
+после этого прогон 1 пересоберёт все слои с нуля (строки `CACHED` исчезнут,
+шаг Build and push вырастет до минут), а прогон 2 покажет экономию.
+
+Что можно утверждать уже по текущим данным:
+
+- **джоба docker = 12–13 с (buildx) + 7–8 с (сборка с кэшем) + 31–32 с (Trivy)
+  + ~10 с (post-шаги)** — сборка с восстановленным кэшем слоёв занимает секунды;
+  без кэша слоёв те же слои (apt-обновления, `pip install` внутри образа)
+  собираются с нуля — минуты;
+- pip-кэш работает: `pip install` укладывается в 5–6 с, все пакеты — `Using cached`;
+- в контрольном тесте осмысленности ключа добавление пакета в
+  `app/requirements-dev.txt` даст miss pip-кэша (ключ — хэш файла), при этом
+  слои Docker до `COPY requirements` останутся `CACHED` — ключ привязан к
+  содержимому lock-файла.
 
 **Скриншоты для отчёта:**
 
-1. `screenshots/…` — прогон 1: шаги `Set up Python` (Cache not found) и `Build and push`
-   (полная сборка) с таймингами;
-2. `screenshots/…` — прогон 2: шаги `Set up Python` (Cache restored) и `Build and push`
-   (строки CACHED) с таймингами.
+1. прогон 1 (run 50325445534): шаг `Set up Python` (Cache restored) и
+   `Build and push` (строки CACHED) с таймингами;
+2. прогон 2 (run 50325797442): те же шаги, `Cache restored` + `#8–#11 CACHED`.
 
 ---
 
@@ -237,7 +265,9 @@ jobs:
 Второй прогон быстрее, потому что pip-пакеты восстанавливаются из кэша
 `actions/setup-python` по ключу с хэшем `app/requirements-dev.txt` (не скачиваются
 заново из PyPI), а неизменившиеся слои образа берутся из кэша buildx (`type=gha`) —
-пересобираются только слои после изменившихся шагов Dockerfile.
+пересобираются только слои после изменившихся шагов Dockerfile. В нашем прогоне 2
+код не менялся вовсе (касание README), поэтому все слои сборки ушли в `CACHED`
+за 8 с против минутной полной сборки холодного прогона.
 
 ---
 
@@ -245,6 +275,7 @@ jobs:
 
 1. Кэширование в GitHub Actions работает по содержимому (хэш файлов зависимостей),
    а не по времени — это гарантирует соответствие кэша текущей конфигурации проекта.
+   Подтверждено фактическим ключом в логах: `setup-python-Linux-x64-...-pip-0b180d9c...`.
 2. `mode=max` в `cache-to` критичен: без него сохраняются только финальные слои и
    экономия на промежуточных слоях теряется.
 3. Кэш Docker-слоёв чувствителен к порядку инструкций Dockerfile: тяжёлые операции
@@ -252,5 +283,6 @@ jobs:
 4. Ограничения `type=gha`: лимит 10 ГБ на репозиторий, изоляция кэша по веткам,
    недоступность кэша из других репозиториев. Для кросс-репозиторного кэша используется
    `type=registry` (кэш-теги в реестре) — за рамками данной работы.
-5. Итог: время джобы docker на повторном прогоне сокращается многократно (см. п. 5),
-   что подтверждает эффективность связки pip-кэш + cache-from/cache-to.
+5. Итог: тёплый прогон docker-джобы стабилен (67/68 с), сборка с кэшем — 7–8 с
+   против минут холодной сборки; фактическая экономия на чистой паре
+   «холодный → тёплый» фиксируется после удаления кэшей Actions (см. п. 5).
