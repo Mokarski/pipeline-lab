@@ -1,0 +1,9 @@
+# Подавление HIGH-находок без доступного исправления (обзор через 90 дней: 2027-03-18)
+# CVE-2026-124709 — openssl: DoS via memory leak in QUIC;
+#   фикс в Debian не выпущен (Fixed Version пусто в Trivy DB),
+#   затрагивает libssl3t64, openssl, openssl-provider-legacy
+CVE-2026-124709
+# CVE-2026-107494 — openssl: DoS via unbounded QUIC frames;
+#   основной фикс применён пином (libssl3t64/openssl = 3.5.10-1~deb13u1),
+#   пакет openssl-provider-legacy отдельно не обновляется — подавляем остаток
+CVE-2026-107494
