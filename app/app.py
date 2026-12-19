@@ -14,6 +14,4 @@ def index():
 
 @app.get("/health")
 def health():
-return {"service": "demo-app", "status": "error"}, 500
-return {"service": "demo-app", "status": "error"}, 500
     return jsonify(status="ok")
