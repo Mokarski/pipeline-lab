@@ -79,3 +79,43 @@ jobs:
           exit-code: "1"
           severity: "CRITICAL,HIGH"
           ignore-unfixed: true
+
+
+  smoke:
+    needs: docker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run and smoke-test container
+        run: |
+          docker run -d --name demo -p 8000:8000 ghcr.io/mokarski/pipeline-lab:sha-${GITHUB_SHA::7}
+          ready=""
+          for i in $(seq 1 15); do
+            if curl -sf http://localhost:8000/health > /tmp/health.json; then ready=1; break; fi
+            echo "attempt $i: service not ready, retry in 2s"
+            sleep 2
+          done
+          if [ -z "$ready" ]; then
+            echo "::error::smoke test failed: /health did not become ready"
+            docker logs demo 2>&1 | tail -20 || true
+            exit 1
+          fi
+          echo "--- GET /health ---"
+          cat /tmp/health.json; echo
+          curl -sf http://localhost:8000/ > /tmp/root.json || { echo "::error::GET / failed"; exit 1; }
+          echo "--- GET / ---"
+          cat /tmp/root.json; echo
+          python3 - "${GITHUB_REF_NAME#v}" <<'CHECK'
+          import json, sys
+          h = json.load(open('/tmp/health.json'))
+          r = json.load(open('/tmp/root.json'))
+          exp = sys.argv[1]
+          assert r.get('version') == exp, f'VERSION MISMATCH: {r.get("version")!r} != {exp!r}'
+          print('smoke OK: /health reachable, version=' + exp)
+          CHECK
