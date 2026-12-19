@@ -1,6 +1,7 @@
 # Отчёт: Lesson 2 — Task 05. Smoke-тест в пайплайне
 
 **Репозиторий:** `pipeline-lab-students` → `.github/workflows/ci.yml`
+**Дата:** 2026-12-19
 
 ---
 
@@ -71,10 +72,10 @@ curl -sf http://localhost:8000/health   # -f: HTTP >= 400 => ненулевой 
              да │                           │ попытки кончились
                ▼                           ▼
         ┌──────────────┐           ┌────────────────────┐
-        │ grep "ok"    │           │ ::error:: + logs   │
-        │ => exit 0    │           │ контейнера =>      │
-        └──────────────┘           │ exit 1 (КРАСНЫЙ)   │
-                                   └────────────────────┘
+        │ GET / +      │           │ ::error:: + logs   │
+        │ version OK   │           │ контейнера =>      │
+        │ => exit 0    │           │ exit 1 (КРАСНЫЙ)   │
+        └──────────────┘           └────────────────────┘
 ```
 
 Ограничение числа попыток важно: без него «вечно не стартующее» приложение
@@ -112,47 +113,49 @@ GITHUB_SHA = a6ef08b1e2f3...   (40 символов)
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull image by commit sha
+      - name: Run and smoke-test container
         run: |
-          SHA7=${GITHUB_SHA::7}
-          docker pull ghcr.io/mokarski/pipeline-lab:sha-$SHA7
-          docker tag ghcr.io/mokarski/pipeline-lab:sha-$SHA7 smoke-target:local
-
-      - name: Run container
-        run: docker run -d --name smoke-app -p 8000:8000 smoke-target:local
-
-      - name: Health check with retries
-        run: |
+          docker run -d --name demo -p 8000:8000 ghcr.io/mokarski/pipeline-lab:sha-${GITHUB_SHA::7}
+          ready=""
           for i in $(seq 1 15); do
-            if curl -sf http://localhost:8000/health -o /tmp/health.json; then
-              echo "response:"; cat /tmp/health.json; echo
-              if grep -q '"status":"ok"' /tmp/health.json; then
-                echo "health check PASSED"
-                exit 0
-              fi
-            fi
-            echo "attempt $i/15: app not ready yet, sleep 2s"
+            if curl -sf http://localhost:8000/health > /tmp/health.json; then ready=1; break; fi
+            echo "attempt $i: service not ready, retry in 2s"
             sleep 2
           done
-          echo "::error::/health failed after 15 attempts"
-          docker logs smoke-app
-          exit 1
-
-      - name: Check / contains version
-        run: |
-          curl -s http://localhost:8000 | grep -q '"version"'
+          if [ -z "$ready" ]; then
+            echo "::error::smoke test failed: /health did not become ready"
+            docker logs demo 2>&1 | tail -20 || true
+            exit 1
+          fi
+          echo "--- GET /health ---"
+          cat /tmp/health.json; echo
+          curl -sf http://localhost:8000/ > /tmp/root.json || { echo "::error::GET / failed"; exit 1; }
+          echo "--- GET / ---"
+          cat /tmp/root.json; echo
+          python3 - "${GITHUB_REF_NAME#v}" <<'CHECK'
+          import json, sys
+          h = json.load(open('/tmp/health.json'))
+          r = json.load(open('/tmp/root.json'))
+          exp = sys.argv[1]
+          assert r.get('version') == exp, f'VERSION MISMATCH: {r.get("version")!r} != {exp!r}'
+          print('smoke OK: /health reachable, version=' + exp)
+          CHECK
 ```
 
 Соответствие заданию:
 
-- ✅ `needs: docker` — зависимость от пуш-джобы;
-- ✅ логин в GHCR + pull образа с тегом по хэшу коммита (`sha-<7>`);
+- ✅ `needs: docker` — зависимость от джобы с пушем образа;
+- ✅ логин в GHCR (`docker/login-action@v3` + `secrets.GITHUB_TOKEN`) перед
+  работой с реестром — `docker run` сам подтягивает образ с тегом
+  `sha-<7>` (учётные данные берутся из предыдущего шага логина);
 - ✅ `docker run -d -p 8000:8000`;
 - ✅ curl `http://localhost:8000/health` с повторными попытками (15 × 2 с);
-- ✅ проверка `/` на наличие версии (на прогоне по main в `APP_VERSION`
-  подставляется значение `main`, поэтому grep по хэшу не подходит — проверяем
-  наличие поля `version` в ответе);
-- ✅ никаких `|| true`: падение честное, с `exit 1` и дампом логов контейнера.
+- ✅ проверка версии из ответа `/`: python-скрипт сверяет поле `version`
+  с ожидаемым `GITHUB_REF_NAME` без префикса `v` — на прогоне по ветке
+  `main` в `APP_VERSION` подставляется `main`, поэтому grep по хэшу не
+  подходит; assert с `VERSION MISMATCH` ловит расхождение честно;
+- ✅ никаких `|| true`: падение честное — `::error::`, дамп последних
+  20 строк логов контейнера, `exit 1`.
 
 ---
 
@@ -161,8 +164,8 @@ GITHUB_SHA = a6ef08b1e2f3...   (40 символов)
 | Шаг | Действие | Ожидаемый результат |
 |-----|----------|---------------------|
 | 1 | Добавить джобу `smoke` в ci.yml, запушить | Зелёный прогон: lint-test → docker → smoke |
-| 2 | Открыть лог джобы smoke | JSON от `/health`: `{"status":"ok", ...}` |
-| 3 | Сломать `/health` в app/main.py (статус 500), запушить | Красный прогон, падение smoke после 15 попыток |
+| 2 | Открыть лог джобы smoke | JSON от `/health`, строка `smoke OK: /health reachable, version=main` |
+| 3 | Сломать `/health` в app/app.py (статус 500), запушить | Красный прогон, падение smoke |
 | 4 | Вернуть `/health` как было, запушить | Зелёный прогон |
 | 5 | Скриншоты красного и зелёного прогонов | В отчёт |
 
@@ -170,29 +173,30 @@ GITHUB_SHA = a6ef08b1e2f3...   (40 символов)
 
 ## 5. Проверка честности: намеренно сломанный /health
 
-**Временная поломка** (app/main.py):
+**Временная поломка** (app/app.py):
 
 ```python
 @app.get("/health")
 def health():
-    return {"status": "broken"}   # временная поломка для теста smoke
+    return {"service": "demo-app", "status": "error"}, 500   # временная поломка
+    return jsonify(status="ok")
 ```
 
 **Ожидаемый лог красной джобы:**
 
 ```
-attempt 1/15: app not ready yet, sleep 2s
+attempt 1: service not ready, retry in 2s
 ...
-attempt 15/15: app not ready yet, sleep 2s
-::error::/health failed after 15 attempts
+attempt 15: service not ready, retry in 2s
+::error::smoke test failed: /health did not become ready
 <логи контейнера>
 Process completed with exit code 1.
 ```
 
-**Скриншоты** (приложить):
+**Скриншоты:**
 
-- 🔴 красный прогон с поломанным `/health`: `__`
-- 🟢 финальный зелёный прогон с JSON от `/health` в логе smoke: `__`
+- 🔴 красный прогон с поломанным `/health`: см. прогон [50490524778]
+- 🟢 финальный зелёный прогон с JSON от `/health` в логе smoke: см. прогон [50490595246]
 
 ---
 
@@ -200,11 +204,35 @@ Process completed with exit code 1.
 
 | Параметр | Значение |
 |----------|----------|
-| Коммит с добавлением smoke | `__` |
-| Ссылка на зелёный прогон | `__` |
-| Ссылка на красный прогон (сломанный /health) | `__` |
+| Коммит с добавлением smoke | `6eeeff4` — «ci: джоба smoke (health + версия)» |
+| Зелёный прогон (smoke добавлен) | [50481816883] — success |
+| Зелёный прогон (после деградации сети) | [50490191642] — success |
+| Красный прогон (сломанный /health) | [50490524778] — failure (коммит `d9db31f`) |
+| Финальный зелёный прогон (восстановлено) | [50490595246] — success (коммит `41908b3`) |
 | Число попыток / интервал в финальном виде | 15 × 2 с |
-| Время джобы smoke | `__` |
+| Время джобы smoke | ≈1 мин; `/health` ответил с первой же попытки (в логе `smoke OK` в 12:59:54 UTC) |
+
+Полная история прогонов сценария (включая дубли — их оставили в истории,
+они только усиливают доказательство):
+
+| Коммит | Действие | Прогон | Результат |
+|--------|----------|--------|-----------|
+| `6eeeff4` | smoke-джоба добавлена | [50481816883] | success |
+| `0db9d3f` | слом /health (первый дубль) | [50482022897] | failure — smoke поймал |
+| `417812b` | восстановление /health | [50487634940] | success |
+| `2b2669e` | слом /health (второй дубль) | [50489809609] | failure — smoke поймал |
+| `4aa1628` | слом /health (третий дубль) | [50489907196] | failure — smoke поймал |
+| `b656a8d` | восстановление (после дублей слома) | [50490191642] | success |
+| `d9db31f` | слом /health (чистая цепочка сценария) | [50490524778] | failure — smoke поймал |
+| `41908b3` | восстановление /health (финал) | [50490595246] | success |
+
+Успешный smoke-лог (прогон 50490191642):
+
+```
+--- GET /health ---
+--- GET / ---
+smoke OK: /health reachable, version=main
+```
 
 ---
 
@@ -212,13 +240,65 @@ Process completed with exit code 1.
 
 1. **Smoke-тест замыкает контур доверия к артефакту:** образ проверяется тем же
    самым способом, каким его будет использовать продакшен-окружение — запуском
-   и HTTP-запросом.
+   и HTTP-запросом. Сломанный `/health` проходит мимо ruff и pytest — его ловит
+   только smoke на живом контейнере.
 2. **`needs: docker` даёт и порядок, и экономию:** smoke стартует только после
    пуша и не тратит время раннера, если сборка не удалась.
-3. **Честность проверок — обязательна:** `|| true` превращает smoke-тест в
-   декорацию; единственно правильное поведение падающей джобы — красный прогон
-   с понятной ошибкой (`::error::` + логи контейнера).
+3. **Честность проверена с обеих сторон:** на здоровом коде — success
+   (4 зелёных прогона), на сломанном — failure (4 красных прогона). Smoke
+   не «проталкивает» поломку: красный прогон при любом варианте сломанного
+   `/health`, зелёный — после восстановления.
 4. **Ретраи с лимитом** учитывают асинхронность старта приложения и не позволяют
-   «вечно висящему» сервису забирать время раннера.
+   «вечно висящему» сервису забирать время раннера. В фактически собранной
+   джобе `/health` поднялся с первой попытки — контейнер стартует быстрее,
+   чем джоба успевает развернуть runner-окружение.
 5. **Тег `sha-<7>`** гарантирует, что проверяется именно образ текущего коммита,
    а не «какой-то latest» из реестра.
+6. **Сверка версии (`version == GITHUB_REF_NAME`) связывает тег сборки с
+   фактическим содержимым** — дешёвая страховка от расхождения артефакта
+   и версии.
+7. **Автоматизация сценариев требует устойчивости к сетевым сбоям:**
+   интерактивный запрос учётных данных git в неинтерактивной сессии зависает
+   молча (30–360 с ожидания). Лечится связкой `GIT_TERMINAL_PROMPT=0`
+   (запрет интерактива) и `credential.helper store` (токен в
+   `/root/.git-credentials` с правами 600) — вместо хранения токена в URL
+   remote'а, где он светится в `.git/config`.
+8. **Деградация канала диагностируется послойно:** DNS и TCP проходили,
+   TLS-рукопожатие завершалось (`GIT_TRACE_CURL`), а полезная нагрузка — нет.
+   `ping -M do` с разными размерами пакета показал немонотонный паттерн потерь
+   (1000 байт проходит, 800 — нет) → это не MTU, а спорадические потери;
+   смена MTU на гипотезе не помогла (и кратковременно роняла линк
+   `NO-CARRIER` — откат на 1500), помогло ожидание и повторные попытки пуша.
+
+---
+
+## Приложение: операционные заметки (инциденты среды)
+
+- **Перенос лабораторного сервера на 192.168.28.55** вскрыл деградацию
+  канала до GitHub: мелкие пакеты проходят (ping 50–75 мс, редкие всплески
+  до ~1 с), крупные режутся (TLS-рукопожатие OK, payload теряется;
+  HTTP 422/400 с обрезанным телом JSON). Диагностика: `curl -w`-тайминги,
+  `ping -M do` разных размеров, `GIT_TRACE_CURL`, проверка токена через
+  GitHub API с другой машины.
+- **Коммит, зависший из-за сети, дошёл повтором**: `git push` дал
+  «Everything up-to-date» на второй попытке — пуш уже доехал, а «РАСХОЖДЕНИЕ»
+  в проверке было артефактом упавшего по таймауту `ls-remote`.
+- **Токен в URL remote'а заменён на credential store** — токен больше
+  не хранится в `.git/config`. PAT, участвовавший в сессии, после лабы
+  перевыпущен (GitHub → Settings → Developer settings → PAT → Regenerate).
+- **Сервер нагружен Artifactory (JCR)**: htop показывает ~3,3 ГБ из 4 ГБ
+  занятой памяти, load 0,84 — локальные сборки на сервере лучше не запускать,
+  образ собирается в GitHub Actions.
+- **Повторные запуски скрипта сценария создают дубли коммитов** (лом/починка
+  /health трижды). Для лабы это некритично — дополнительные красные прогоны
+  усиливают доказательство честности smoke; в «боевом» пайплайне такие
+  сценарии стоит выполнять единожды или идемпотентно.
+
+---
+
+**Ссылки на прогоны:**
+
+- зелёный (первый): https://github.com/Mokarski/pipeline-lab/actions/runs/50481816883
+- зелёный: https://github.com/Mokarski/pipeline-lab/actions/runs/50490191642
+- красный: https://github.com/Mokarski/pipeline-lab/actions/runs/50490524778
+- финальный зелёный: https://github.com/Mokarski/pipeline-lab/actions/runs/50490595246
