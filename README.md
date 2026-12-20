@@ -74,3 +74,4 @@ lesson2: cache demo
 lesson2: cache demo
 lesson2: cache demo
 lesson2: cache demo
+В каждой папке отчет и скрипт автоматизации решения задания.
