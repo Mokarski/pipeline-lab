@@ -1,4 +1,4 @@
-# Отчёт: Lesson 2 — Task 03. Триаж уязвимостей образа (Trivy)
+# Отчёт: Lesson 2 — Task 03. Триаж и уязвимости образа (Trivy)
 
 **Студент:** Mokarski
 **Репозиторий:** https://github.com/Mokarski/pipeline-lab (ветка `main`)
